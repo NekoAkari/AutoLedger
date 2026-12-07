@@ -33,7 +33,7 @@ struct TransactionListView: View {
             if transactions.isEmpty {
                 ContentUnavailableView(
                     "No Transactions Yet",
-                    systemImage: "plus.capsule",
+                    systemImage: "plus",
                     description: Text("Add your first transaction using the Add button.")
                 )
             } else {
@@ -85,7 +85,7 @@ struct TransactionListView: View {
             if transactions.isEmpty {
                 ContentUnavailableView(
                     "No Transactions Yet",
-                    systemImage: "plus.capsule",
+                    systemImage: "plus",
                     description: Text("Add your first transaction using the Add button.")
                 )
             } else {

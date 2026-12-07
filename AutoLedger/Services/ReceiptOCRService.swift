@@ -8,59 +8,71 @@
 import Foundation
 import Vision
 
-#if os(iOS)
-import UIKit
-
-typealias PlatformImage = UIImage
-#elseif os(macOS)
-import AppKit
-
-typealias PlatformImage = NSImage
-#endif
+// #if os(iOS)
+// import UIKit
+//
+// typealias PlatformImage = UIImage
+// #elseif os(macOS)
+// import AppKit
+//
+// typealias PlatformImage = NSImage
+// #endif
 
 /// Recognizes receipt text with Vision and creates a draft using basic parsing.
 /// Merchant and amount detection are estimates; date detection is not implemented yet.
 struct ReceiptOCRService {
+    // MARK: - Image Sources
+
+    private enum ImageSource:
+        Sendable {
+        case file(URL)
+        case data(Data)
+    }
+    
     // MARK: - Public API
 
-    /// Returns the best text candidate for each observation in a receipt image.
-    /// Throws when the image cannot provide a CGImage or Vision reports an error.
-    func recognizeText(from image: PlatformImage) async throws -> [String] {
-        guard let cgImage = image.cgImageForOCR else {
-            throw ReceiptOCRError.invalidImage
-        }
+    /// Recognizes receipt text from a selected image URL without blocking UI.
+    func recognizeText(from url: URL) async throws -> [String] {
+        try await withCheckedThrowingContinuation { Continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let hasAccess = url.startAccessingSecurityScopedResource()
 
-        // Bridge Vision's completion handler to the async interface.
-        return try await withCheckedThrowingContinuation { continuation in
-            let request = VNRecognizeTextRequest { request, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                    return
+                defer {
+                    if hasAccess {
+                        url.stopAccessingSecurityScopedResource()
+                    }
                 }
 
-                let observation = request.results as? [VNRecognizedTextObservation] ?? []
+                do {
+                    let request = VNRecognizeTextRequest()
+                    request.recognitionLevel = .accurate
+                    request.usesLanguageCorrection = true
 
-                let lines = observation.compactMap { observation in observation.topCandidates(1).first?.string }
+                    let handler = VNImageRequestHandler(url: url, options: [:])
 
-                continuation.resume(returning: lines)
-            }
+                    try handler.perform([request])
 
-            request.recognitionLevel = .accurate
-            request.usesLanguageCorrection = true
-
-            let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
-
-            do {
-                try handler.perform([request])
-            } catch {
-                continuation.resume(throwing: error)
+                    let lines = (request.results ?? []).compactMap {
+                        $0.topCandidates(1).first?.string
+                    }
+                    Continuation.resume(returning: lines)
+                } catch {
+                    Continuation.resume(throwing: error)
+                }
             }
         }
     }
 
     /// Creates a draft with estimated fields and retains the raw recognized text.
-    func creatDraft(from image: PlatformImage) async throws -> ReceiptDraft {
-        let lines = try await recognizeText(from: image)
+    func creatDraft(from url: URL) async throws -> ReceiptDraft {
+        let lines = try await recognizeText(from: url)
+
+        guard lines.contains(where: {
+            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }) else {
+            throw ReceiptOCRError.noTextFound
+        }
+
         let rawText = lines.joined(separator: "\n")
 
         return ReceiptDraft(
@@ -108,21 +120,28 @@ struct ReceiptOCRService {
 
 // MARK: - Errors
 
-/// Image conversion errors raised before a Vision recognition request is performed.
-enum ReceiptOCRError: Error {
-    case invalidImage
-}
+/// User-facing errors for receipt recognition.
+enum ReceiptOCRError: LocalizedError {
+    case noTextFound
 
-// MARK: - Platform Image Helpers
-
-private extension PlatformImage {
-    /// Provides the CGImage representation required by Vision on each platform.
-    var cgImageForOCR: CGImage? {
-#if os(iOS)
-        return cgImage
-#elseif os(macOS)
-        var rect = CGRect(origin: .zero, size: size)
-        return cgImage(forProposedRect: &rect, context: nil, hints: nil)
-#endif
+    var errorDescription: String? {
+        switch self {
+        case .noTextFound:
+            return "No text was found. Choose a clearer receipt image and try again"
+        }
     }
 }
+
+//// MARK: - Platform Image Helpers
+//
+// private extension PlatformImage {
+//    /// Provides the CGImage representation required by Vision on each platform.
+//    var cgImageForOCR: CGImage? {
+// #if os(iOS)
+//        return cgImage
+// #elseif os(macOS)
+//        var rect = CGRect(origin: .zero, size: size)
+//        return cgImage(forProposedRect: &rect, context: nil, hints: nil)
+// #endif
+//    }
+// }

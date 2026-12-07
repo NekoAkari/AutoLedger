@@ -30,7 +30,7 @@ struct ContentView: View {
 
             Tab(
                 "Transactions",
-                systemImage: "list.bullet.rectangle.portrait",
+                systemImage: "chart.bar.horizontal.page",
                 value: AppSection.transactions
             ) {
                 navigationRoot {
