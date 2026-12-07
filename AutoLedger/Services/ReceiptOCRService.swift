@@ -8,33 +8,16 @@
 import Foundation
 import Vision
 
-// #if os(iOS)
-// import UIKit
-//
-// typealias PlatformImage = UIImage
-// #elseif os(macOS)
-// import AppKit
-//
-// typealias PlatformImage = NSImage
-// #endif
-
 /// Recognizes receipt text with Vision and creates a draft using basic parsing.
 /// Merchant and amount detection are estimates; date detection is not implemented yet.
 struct ReceiptOCRService {
-    // MARK: - Image Sources
+    // MARK: - Text Recognition
 
-    private enum ImageSource:
-        Sendable {
-        case file(URL)
-        case data(Data)
-    }
-    
-    // MARK: - Public API
-
-    /// Recognizes receipt text from a selected image URL without blocking UI.
-    func recognizeText(from url: URL) async throws -> [String] {
-        try await withCheckedThrowingContinuation { Continuation in
+    /// Runs Vision's synchronous text recognition on a background queue.
+    private func recognizeText(from url: URL) async throws -> [String] {
+        try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                // Keep access to the imported file open until Vision finishes reading it.
                 let hasAccess = url.startAccessingSecurityScopedResource()
 
                 defer {
@@ -55,20 +38,22 @@ struct ReceiptOCRService {
                     let lines = (request.results ?? []).compactMap {
                         $0.topCandidates(1).first?.string
                     }
-                    Continuation.resume(returning: lines)
+                    continuation.resume(returning: lines)
                 } catch {
-                    Continuation.resume(throwing: error)
+                    continuation.resume(throwing: error)
                 }
             }
         }
     }
 
-    /// Creates a draft with estimated fields and retains the raw recognized text.
-    func creatDraft(from url: URL) async throws -> ReceiptDraft {
+    // MARK: - Draft Creation
+
+    /// Uses the first non-blank line as the merchant and keeps the original lines for review.
+    func createDraft(from url: URL) async throws -> ReceiptDraft {
         let lines = try await recognizeText(from: url)
 
-        guard lines.contains(where: {
-            !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        guard let merchant = lines.first(where: {
+            line in !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }) else {
             throw ReceiptOCRError.noTextFound
         }
@@ -76,10 +61,8 @@ struct ReceiptOCRService {
         let rawText = lines.joined(separator: "\n")
 
         return ReceiptDraft(
-            merchant: detectMerchant(from: lines),
+            merchant: merchant,
             amount: detectAmount(from: lines),
-            date: detectDate(from: lines),
-            tax: nil,
             currencyCode: CurrencySettings.currencyCode,
             rawText: rawText,
             recognizedLines: lines
@@ -88,33 +71,26 @@ struct ReceiptOCRService {
 
     // MARK: - Basic Parsing Helpers
 
-    /// Estimates the merchant from the first non-empty recognized line.
-    private func detectMerchant(from lines: [String]) -> String {
-        lines.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
-    }
-
-    /// Estimates the amount from the largest decimal match in the recognized text.
-    /// This heuristic does not distinguish totals from other receipt amounts.
+    /// Uses the largest number with two decimal places as an estimate of the total.
+    /// Cash tendered can exceed the actual total.
     private func detectAmount(from lines: [String]) -> Double? {
         let text = lines.joined(separator: " ")
         let pattern = #"\d+\.\d{2}"#
 
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
 
-        let range = NSRange(text.startIndex ..< text.endIndex, in: text)
-        let matches = regex.matches(in: text, range: range)
-        let amounts = matches.compactMap { matches -> Double? in
-            guard let range = Range(matches.range, in: text) else {
+        let textRange = NSRange(text.startIndex ..< text.endIndex, in: text)
+        let matches = regex.matches(in: text, range: textRange)
+
+        let amounts = matches.compactMap { match -> Double? in
+            guard let matchRange = Range(match.range, in: text) else {
                 return nil
             }
-            return Double(text[range])
-        }
-        return amounts.max()
-    }
 
-    /// Date parsing is a placeholder and currently returns nil.
-    private func detectDate(from lines: [String]) -> Date? {
-        nil
+            return Double(text[matchRange])
+        }
+
+        return amounts.max()
     }
 }
 
@@ -131,17 +107,3 @@ enum ReceiptOCRError: LocalizedError {
         }
     }
 }
-
-//// MARK: - Platform Image Helpers
-//
-// private extension PlatformImage {
-//    /// Provides the CGImage representation required by Vision on each platform.
-//    var cgImageForOCR: CGImage? {
-// #if os(iOS)
-//        return cgImage
-// #elseif os(macOS)
-//        var rect = CGRect(origin: .zero, size: size)
-//        return cgImage(forProposedRect: &rect, context: nil, hints: nil)
-// #endif
-//    }
-// }

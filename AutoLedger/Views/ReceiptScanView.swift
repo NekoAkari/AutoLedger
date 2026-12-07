@@ -16,10 +16,10 @@ struct ReceiptScanView: View {
 
     // MARK: - Scan State
 
-    @State private var draft = ReceiptDraft()
-    @State private var isScanning: Bool = false
-    @State private var hasResult: Bool = false
-    @State private var goToAdd = false
+    /// The current scan result. The preview is hidden while this is nil.
+    @State private var draft: ReceiptDraft?
+    @State private var isScanning = false
+    @State private var isPresentingPrefilledForm = false
     @State private var isPresentingImporter = false
     @State private var isPresentingError = false
     @State private var errorMessage = ""
@@ -40,47 +40,26 @@ struct ReceiptScanView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .disabled(isScanning)
-                
+
                 if isScanning {
                     ProgressView("Scanning…")
                         .progressViewStyle(.circular)
                 }
-                
+
                 // MARK: - Result Preview
-                
-                if hasResult {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Preview")
-                            .font(.headline)
-                        
-                        Text("Merchant: \(draft.merchant)")
-                        Text("Amount: \(draft.amount ?? "-")")
-                        Text("Date: \(draft.date?.formatted() ?? "-")")
-                        
-                        Divider()
-                        
-                        Text("Raw Text")
-                            .font(.subheadline)
-                        
-                        Text(draft.rawText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-                    .background(Color(.systemGray))
-                    .cornerRadius(12)
-                    
+
+                if let draft {
+                    receiptPreview(draft)
+
                     Button {
-                        goToAdd = true
+                        isPresentingPrefilledForm = true
                     } label: {
                         Text("Use This Result")
                             .frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    
+
                     Button("Scan Again") {
                         isPresentingImporter = true
                     }
@@ -111,15 +90,46 @@ struct ReceiptScanView: View {
         ) {
             Button("OK", role: .cancel) {}
         } message: { Text(errorMessage) }
-        .navigationDestination(isPresented: $goToAdd) {
-            // Let the user review and edit recognized values before saving a record.
-            AddTransactionView(prefill: draft, onSave: onSave)
+        .navigationDestination(isPresented: $isPresentingPrefilledForm) {
+            if let draft {
+                // Let the user review and edit recognized values before saving a record.
+                AddTransactionView(prefill: draft, onSave: onSave)
+            }
         }
+    }
+
+    /// Shows estimated fields alongside the recognized text so the user can compare them.
+    private func receiptPreview(_ draft: ReceiptDraft) -> some View {
+        let amountText = draft.amount.map { String(format: "%.2f", $0) } ?? "-"
+        let dateText = draft.date?.formatted() ?? "-"
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Preview")
+                .font(.headline)
+
+            Text("Merchant: \(draft.merchant)")
+            Text("Amount: \(amountText)")
+            Text("Date: \(dateText)")
+
+            Divider()
+
+            Text("Raw Text")
+                .font(.subheadline)
+
+            Text(draft.rawText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(Color(.systemGray))
+        .cornerRadius(12)
     }
 
     // MARK: - Receipt Recognition
 
-    /// Replaces the preview only after a selected image produces recognized text.
+    /// Clears the previous preview on a rescan and shows the new result on success.
     @MainActor
     private func scanReceipt(from url: URL) async {
         guard !isScanning else {
@@ -127,15 +137,14 @@ struct ReceiptScanView: View {
         }
 
         isScanning = true
-        hasResult = false
+        draft = nil
 
         defer {
             isScanning = false
         }
 
         do {
-            draft = try await ReceiptOCRService().creatDraft(from: url)
-            hasResult = true
+            draft = try await ReceiptOCRService().createDraft(from: url)
         } catch {
             errorMessage = error.localizedDescription
             isPresentingError = true
